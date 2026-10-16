@@ -1,2 +1,3 @@
 shift + alt - s : open -a betterdisplay && displayplacer "id:1 enabled:false"
-shift + alt - b : /Users/lfy/lab/life/bin/lookaway-toggle
+shift + alt - b : /usr/bin/osascript -e 'tell application "LookAway" to start next break'
+shift + alt - p : /Users/lfy/lab/life/bin/lookaway-toggle
