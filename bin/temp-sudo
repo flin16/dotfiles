@@ -15,6 +15,7 @@ import pwd
 import re
 import secrets
 import select
+import shutil
 import signal
 import socket
 import stat
@@ -28,21 +29,8 @@ SUDOERS = Path('/etc/sudoers.d')
 stopping = False
 
 
-# Only accept known system tools and a single constrained suffix. sudoers
-# matches all arguments as one string, so a trailing wildcard is unsafe.
 LINUX = sys.platform.startswith('linux')
 VISUDO = '/usr/bin/visudo' if LINUX else '/usr/sbin/visudo'
-PREFIXES = (
-    ('/bin/launchctl', 'print system/', r'[A-Za-z0-9_][A-Za-z0-9._-]*'),
-    ('/bin/launchctl', 'kickstart -k system/', r'[A-Za-z0-9_][A-Za-z0-9._-]*'),
-) if not LINUX else (
-    ('/usr/bin/systemctl', 'status --no-pager ', r'[A-Za-z0-9_][A-Za-z0-9._@-]*'),
-    ('/usr/bin/systemctl', 'restart ', r'[A-Za-z0-9_][A-Za-z0-9._@-]*'),
-)
-PREFIXES += (
-    ('/usr/bin/sysctl' if LINUX else '/usr/sbin/sysctl', '-n ', r'[A-Za-z0-9_][A-Za-z0-9._-]*'),
-    ('/usr/bin/lsof' if LINUX else '/usr/sbin/lsof', '-nP -iTCP:', r'[0-9]{1,5}'),
-)
 
 
 def expand_allow(spec):
@@ -61,11 +49,15 @@ def expand_allow(spec):
     return [start + x + end for x in options]
 
 
-def exact_command(spec):
-    binary, space, arguments = spec.partition(' ')
+def check_binary(binary):
     if not re.fullmatch(r'/(?:[A-Za-z0-9_+.-]+/)*[A-Za-z0-9_+.-]+', binary) or any(
             part in ('.', '..') for part in binary.split('/')):
-        raise ValueError('--allow 需要可执行文件的绝对路径')
+        raise ValueError('需要普通可执行文件的绝对路径')
+
+
+def exact_command(spec):
+    binary, space, arguments = spec.partition(' ')
+    check_binary(binary)
     if not space:
         return binary + ' ""'
     if not re.fullmatch(r'[A-Za-z0-9_./@+=-]+(?: [A-Za-z0-9_./@+=-]+)*', arguments):
@@ -78,25 +70,28 @@ def prefix_command(prefix):
     if prefix.startswith('='):
         return exact_command(prefix[1:])
 
-    for binary, fixed, suffix in PREFIXES:
-        for command in (binary, Path(binary).name):
-            base = command + ' ' + fixed
-            if not prefix.startswith(base):
-                continue
-            extra = prefix[len(base):]
-            if len(extra) > 180 or (extra and not re.fullmatch(suffix, extra)):
-                continue
-            if fixed == 'restart ' and not extra:
-                continue  # Require a unit prefix to limit restart authority.
-            if binary.endswith('/lsof'):
-                if len(extra) > 5:
-                    continue
-                tail = '[0-9]{0,%d}' % (5-len(extra)) if extra else suffix
-            else:
-                tail = suffix[len('[A-Za-z0-9_]'):] if extra else suffix
-            literal = (fixed + extra).replace('.', r'\.')
-            return binary + ' ^' + literal + tail + '$'
-    raise ValueError('不支持该前缀，请用 --help 查看允许的格式')
+    binary, _, arguments = prefix.partition(' ')
+    check_binary(binary)
+    if not arguments:
+        return binary  # A program-only prefix explicitly covers all its arguments.
+    if len(arguments) > 500 or not re.fullmatch(r'[A-Za-z0-9_./@+=:, %-]+', arguments):
+        raise ValueError('--prefix 只接受普通参数，不能包含换行、通配符或 shell 表达式')
+    literal = arguments.replace('.', r'\.').replace('+', r'\+')
+    return binary + ' ^' + literal + '.*$'
+
+
+def resolve_prefix(spec):
+    # Resolve names using the caller's PATH before sudo changes the environment.
+    binary, space, arguments = spec.partition(' ')
+    if not binary:
+        raise ValueError('--prefix 缺少命令名')
+    if '/' not in binary:
+        path = shutil.which(binary)
+        if not path:
+            raise ValueError('找不到命令：' + binary)
+        binary = os.path.abspath(path)
+    check_binary(binary)
+    return binary + space + arguments
 
 
 def rule_text(user, expires, token, prefixes=()):
@@ -322,11 +317,12 @@ def main():
     parser = argparse.ArgumentParser(description='临时免密 sudo；Ctrl-C、终端断开或到期后自动撤销')
     parser.add_argument('minutes', nargs='?', type=int, default=30, help='有效分钟数，默认 30，范围 1–1440')
     parser.add_argument('--prefix', action='append', default=[], metavar='PREFIX',
-                        help='可重复。支持 ' + ('systemctl status --no-pager 服务前缀、systemctl restart 服务前缀、' if LINUX else 'launchctl print system/、launchctl kickstart -k system/、') + 'sysctl -n 加键名前缀、lsof -nP -iTCP:。两种选项都省略时为全权限。')
+                        help='任意命令名或绝对路径，参数按字面前缀匹配，允许追加参数。只写程序名允许全部参数。可重复。两种选项都省略时为全权限。')
     parser.add_argument('--allow', action='append', default=[], metavar='COMMAND',
                         help='任意程序的绝对路径和精确参数，支持一组枚举，如 "/usr/bin/tool {list,show}"。可重复，不附加通配符。')
     args = parser.parse_args()
     try:
+        args.prefix = [resolve_prefix(spec) for spec in args.prefix]
         for spec in args.allow:
             args.prefix.extend('=' + command for command in expand_allow(spec))
     except ValueError as exc:
