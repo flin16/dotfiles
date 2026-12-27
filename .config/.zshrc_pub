@@ -1,4 +1,4 @@
-export PATH="$PATH:$HOME/go/bin:$HOME/bin:$HOME/.local/bin:$HOME/.elan/bin"
+export PATH="$PATH:$HOME/go/bin:$HOME/bin:$HOME/.local/bin:$HOME/.elan/bin:$HOME/.cargo/bin"
 export EDITOR=nvim
 
 plugins=(zsh-completions python fzf z per-directory-history)
@@ -56,20 +56,27 @@ source "$FZF_PATH/completion.zsh"
 
 eval "$(zoxide init zsh)"
 
-# Mirror auto-detect for China (lazy — only re-check when cache is 6+ hours old)
-_cache_file=/tmp/.china_mirror_cache
-if [[ ! -f $_cache_file ]] || [[ $(find $_cache_file -mmin +360) ]]; then
-  (curl -sI --connect-timeout 1 https://www.google.com >/dev/null 2>&1 && echo 0 || echo 1) > $_cache_file &!
+# On macOS the VPN can skew network probes. Keep the cached probe on Linux.
+if [[ $OSTYPE == darwin* ]]; then
+  _use_mirror=0
+  [[ "$(date +%z)" == "+0800" ]] && _use_mirror=1
+else
+  _cache_file=/tmp/.china_mirror_cache
+  if [[ ! -f $_cache_file ]] || [[ $(find $_cache_file -mmin +360) ]]; then
+    (curl -sI --connect-timeout 1 https://www.google.com >/dev/null 2>&1 && echo 0 || echo 1) > $_cache_file &!
+  fi
+  _use_mirror=$(cat "$_cache_file" 2>/dev/null)
+  unset _cache_file
 fi
-if [[ -f $_cache_file ]] && [[ $(cat $_cache_file) == "1" ]]; then
+if [[ $_use_mirror == 1 ]]; then
   export UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
   export HOMEBREW_API_DOMAIN=https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles/api
   export HOMEBREW_BOTTLE_DOMAIN=https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles
   export HOMEBREW_BREW_GIT_REMOTE=https://mirrors.tuna.tsinghua.edu.cn/git/homebrew/brew.git
-  export HOMEBREW_CORE_GIT_REMOTE=https://git.homebrew/homebrew-core.git
+  export HOMEBREW_CORE_GIT_REMOTE=https://mirrors.tuna.tsinghua.edu.cn/git/homebrew/homebrew-core.git
   export HOMEBREW_PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 fi
-unset _cache_file
+unset _use_mirror
 
 # Proxy switcher: proxy <port>, proxy, proxy off
 proxy() {
